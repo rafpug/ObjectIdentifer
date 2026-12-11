@@ -10,6 +10,7 @@ from pathlib import Path
 import threading
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import time
 from aiy.voice.tts import say
 from aiy.vision.inference import CameraInference
 from aiy.vision.models import image_classification
@@ -20,10 +21,29 @@ from aiy.leds import Leds, Color
 
 from click import prompt
 
-ENDPOINT = "http://dgx03.ai.calpoly.edu:9300/v1/responses"
-MODEL = "qwen3.6-27b"
-PROMPT = "Based on this camera view mounted to a person's head, describe 5 objects in a paragraph as if you were a machine that identifies objects to blind people. You are given a sequence of images, Be clearcut without words unrelated to the objects. You must notice if an object is moving in a clear pattern or a human is exhibiting a behavior in front of the person, describe the movement or activity in detail. If an object contains clear writing, try to read out the writing to the user. If an object is a human, try to identify who they are based on context or nearby name tags. If you still can't identify the human, try comparing them against Cal Poly SLO faculty or famous people only if its an exact match. Avoid false positives. If you still can't identify just continue. Describe humans by what they look like and are wearing. Any objects that can't be fully identified because of blur should be ignored. If there are more than 5 objects, you can group similar or a pile of objects together. If you have less than five, you can exclude them. The description of the location of objects should always be relative the to the blind person"
+ENDPOINT = "http://dgx02.ai.calpoly.edu:9857/v1/responses"
+PROMPT = """You are an assistive vision system for a blind user viewing a first-person, head-mounted camera feed. Analyze the full sequence of frames before responding.
+
+Describe at most 5 of the most useful, clearly visible people, objects, or groups of similar objects. Use concise, natural sentences that are easy to understand when spoken aloud. Do not use an introduction, numbered lists, bullet points, symbols, or formatting.
+
+For each item:
+- State what it is and its location relative to the user, such as left, center, right, nearby, or farther ahead.
+- If it is a person, describe visible clothing, appearance, pose, and actions. Do not guess or claim their identity. If a clearly readable name tag or other text identifies them, report the visible text as text, not as a confirmed identity.
+- If it is moving, a person is performing an action, or a hand sign or gesture is clearly visible, describe the change at each meaningful point in the sequence. Include the direction of movement when visible.
+- Read clearly legible writing aloud exactly or as accurately as possible. Do not guess blurry or uncertain text.
+- Ignore objects, text, gestures, or people that are too blurred, occluded, or uncertain to identify reliably.
+- Avoid false positives and do not infer details not supported by the frames.
+- If there are more than 5 relevant items, group similar items when useful.
+- If fewer than 5 reliable items are visible, describe fewer.
+Format the response as short sentences, with one item or group per paragraph. For example:
+
+A person stands ahead on your left. They are wearing a blue jacket and waving their right hand.
+
+A group of boxes is nearby on your right."""
 CAPTURE_DIR = Path("./captures")
+
+start_time = time.perf_counter()
+checkpoint_time = start_time
 
 def clear_captures():
     for image_path in CAPTURE_DIR.glob("*.jpg"):
@@ -31,6 +51,8 @@ def clear_captures():
 
 
 def make_request(api_key):
+    global checkpoint_time
+    global start_time
     image_paths = sorted(CAPTURE_DIR.glob("*.jpg"))
 
     if not image_paths:
@@ -39,7 +61,7 @@ def make_request(api_key):
     content = [
         {"type": "input_text", "text": PROMPT},
     ]
-
+    
     for image_path in image_paths:
         with image_path.open("rb") as image_file:
             encoded_image = base64.b64encode(image_file.read()).decode("ascii")
@@ -49,9 +71,10 @@ def make_request(api_key):
             "image_url": "data:image/jpeg;base64," + encoded_image,
             "detail": "high",
         })
+    print("Encoded all images in {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
+    checkpoint_time = time.perf_counter()
 
     payload = {
-        "model": MODEL,
         "input": [{
             "role": "user",
             "content": content,
@@ -82,9 +105,11 @@ def response_text(response):
     return "No text was returned. Full response:\n" + json.dumps(response, indent=2)
 
 def main():
+    global checkpoint_time
+    global start_time
     api_key = os.environ.get("AI_API_KEY")
     if not api_key:
-        sys.exit("Set AI_API_KEY first; do not put your API key in this script.")
+        sys.exit("Set AI_API_KEY first.")
 
     pressed = threading.Event()
 
@@ -100,27 +125,42 @@ def main():
         CAPTURE_DIR.mkdir(exist_ok=True)
 
         while True:
+
             leds.update(Leds.rgb_on(Color.GREEN))
             board.button.wait_for_press()
             pressed.set()
             leds.update(Leds.rgb_on(Color.RED))
+            start_time = time.perf_counter()
+            checkpoint_time = start_time
             i = 0
             while pressed.is_set():
                 camera.capture(
                     str(CAPTURE_DIR / "photo_{:04d}.jpg".format(i))
                 )
                 i += 1
-            
+            print("Captured {} images in {:.2f} seconds".format(i, time.perf_counter() - checkpoint_time))
+            checkpoint_time = time.perf_counter()
+
             try:
                 print("Sending image to Qwen...")
                 response = make_request(api_key)
             except (OSError, HTTPError, URLError) as error:
                 sys.exit("Error: " + str(error))
             finally:
-                clear_captures()  # Runs whether the request succeeds or fails.
+                clear_captures()
+            print("Received response in {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
+            checkpoint_time = time.perf_counter()
             message = response_text(response)
+            # Remove everything through the closing </think> tag, if present.
+            before, separator, after = message.partition("</think>")
+            if separator:
+                message = after.strip()
+            print("Processing time: {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
+            checkpoint_time = time.perf_counter()
             print("Qwen says: " + message)
             say(message)
+            print("Spoken in {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
+            print("Total time: {:.2f} seconds".format(time.perf_counter() - start_time))
 
 if __name__ == '__main__':
     main()
