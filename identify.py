@@ -139,7 +139,8 @@ def main():
                 )
                 i += 1
             print("Captured {} images in {:.2f} seconds".format(i, time.perf_counter() - checkpoint_time))
-            checkpoint_time = time.perf_counter()
+            start_time = time.perf_counter()
+            checkpoint_time = start_time
 
             try:
                 print("Sending image to Qwen...")
@@ -149,18 +150,16 @@ def main():
             finally:
                 clear_captures()
             print("Received response in {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
+            print("Total time: {:.2f} seconds".format(time.perf_counter() - start_time))
             checkpoint_time = time.perf_counter()
             message = response_text(response)
             # Remove everything through the closing </think> tag, if present.
             before, separator, after = message.partition("</think>")
             if separator:
                 message = after.strip()
-            print("Processing time: {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
             checkpoint_time = time.perf_counter()
             print("Qwen says: " + message)
             say(message)
-            print("Spoken in {:.2f} seconds".format(time.perf_counter() - checkpoint_time))
-            print("Total time: {:.2f} seconds".format(time.perf_counter() - start_time))
 
 if __name__ == '__main__':
     main()
